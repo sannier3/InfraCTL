@@ -1,3 +1,4 @@
+import type { Selector } from "@infra/schemas";
 import type {
   ActionCategory,
   AgentPresence,
@@ -10,8 +11,30 @@ import type {
   MachineType,
   MetricsSource,
 } from "@infra/types";
+import type { ScheduleEvery } from "../schedules/when.js";
 
 export type JobExecutionKind = "PARENT" | "LEAF";
+
+export type ScheduleRecord = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  action: string;
+  selector: Selector;
+  parameters: { unit?: string; lines?: number; mode?: "script" | "server" } | null;
+  every: ScheduleEvery;
+  minute: number;
+  hour: number | null;
+  weekday: number | null;
+  monthDay: number | null;
+  timezone: string;
+  nextRunAt: Date;
+  lastRunAt: Date | null;
+  lastJobId: string | null;
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 export type AgentRecord = {
   id: string;

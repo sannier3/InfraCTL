@@ -1,6 +1,7 @@
 import type { Store } from "../database/store.js";
 import type { InventoryService } from "../inventory/service.js";
 import type { JobService } from "../jobs/service.js";
+import type { ScheduleService } from "../schedules/service.js";
 import type { JobWaitHub } from "./hub.js";
 
 export class Scheduler {
@@ -13,6 +14,7 @@ export class Scheduler {
     private readonly inventory: InventoryService,
     private readonly store: Store,
     private readonly hub: JobWaitHub,
+    private readonly programs: ScheduleService,
     private readonly options: {
       tickMs: number;
       noncePurgeEveryTicks: number;
@@ -71,6 +73,7 @@ export class Scheduler {
           await this.store.purgeMetricsBefore(before);
         }
       });
+      await this.programs.fireDue(now);
     } catch (error) {
       this.options.onError(error);
     } finally {

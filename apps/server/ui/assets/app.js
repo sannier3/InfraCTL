@@ -16,6 +16,7 @@ const NAV = [
   ["/packages", "Paquets"],
   ["/services", "Services"],
   ["/jobs", "Travaux"],
+  ["/schedules", "Programmes"],
   ["/clusters", "Clusters"],
   ["/alerts", "Alertes"],
   ["/settings", "Paramètres"],
@@ -76,6 +77,7 @@ const TYPE_LABEL = {
   PHYSICAL: "Machine physique",
 };
 let directory = { machines: [], nodes: [], clusters: [] };
+let scheduleIndex = [];
 let packageIndex = [];
 let installedIndex = [];
 let serviceView = { ports: [], hosts: [], projects: [] };
@@ -151,6 +153,7 @@ async function match(path) {
   const machine = path.match(/^\/machines\/([^/]+)$/);
   if (machine) return machineDetail(decodeURIComponent(machine[1] ?? ""));
   if (path === "/jobs") return jobs();
+  if (path === "/schedules") return schedulesPage();
   const job = path.match(/^\/jobs\/([^/]+)$/);
   if (job) return jobDetail(decodeURIComponent(job[1] ?? ""));
   if (path === "/clusters") return clusters();
@@ -1193,6 +1196,14 @@ document.addEventListener("change", (event) => {
   const select = event.target;
   if (select instanceof HTMLSelectElement && select.id === "settings-agent") void showAgentSettings(select.value);
   const box = event.target;
+  if (box instanceof HTMLInputElement && box.dataset.scheduleEnabled) {
+    const id = box.dataset.scheduleEnabled;
+    const enabled = box.checked;
+    void api(`/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled } })
+      .then(() => render())
+      .catch((error) => toast(error instanceof Error ? error.message : "Modification refusée"));
+    return;
+  }
   if (box instanceof HTMLInputElement && box.dataset.node !== undefined) {
     const names = [...document.querySelectorAll("input[data-node]")].flatMap((item) => item instanceof HTMLInputElement && item.checked && item.dataset.node ? [item.dataset.node] : []);
     const all = nodePlaces().map((place) => place.key);
@@ -1300,6 +1311,12 @@ document.addEventListener("click", (event) => {
   }
   if (target.dataset.servicePort !== undefined) openServicePort(Number(target.dataset.servicePort));
   if (target.dataset.serviceHost !== undefined) openServiceHost(Number(target.dataset.serviceHost));
+  if (target.dataset.scheduleNew !== undefined) void openScheduleDialog(null);
+  if (target.dataset.scheduleEdit) void openScheduleDialog(target.dataset.scheduleEdit);
+  if (target.dataset.scheduleDelete) {
+    const id = target.dataset.scheduleDelete;
+    void mutate("Programme supprimé", () => api(`/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }));
+  }
   if (target.dataset.action !== undefined) void openActionDialog(target.dataset.machine ?? "", target.dataset.type ?? "");
   if (target.dataset.cancel) void mutate("Annulé", () => api(`/jobs/${target.dataset.cancel}/cancel`, { method: "POST", body: {} }));
   if (target.dataset.ack) void mutate("Acquitté", () => api(`/jobs/${target.dataset.ack}/acknowledge`, { method: "POST", body: {} }));
@@ -1508,6 +1525,128 @@ async function showUpdates(machineId) {
   const body = rows.map(({ item, snapshot }) => `<tr><td><a href="/ui/machines/${encodeURIComponent(item.id)}">${escapeHtml(machineLabel(item))}</a></td><td>${nodeCell(item)}</td><td>${snapshot ? escapeHtml(String(snapshot.availableCount)) : "—"}</td><td>${snapshot?.requiresReboot ? "Oui" : "—"}</td></tr>`).join("");
   const note = targets.length <= 1 ? `<p class="muted">Aucun invité n'est encore rattaché à ce nœud.</p>` : "";
   openDialog("Mises à jour", `${note}${table(["Machine", "Nœud", "Paquets", "Redémarrage"], body || emptyRow(4))}<div class="actions"><button class="ghost" type="button" data-close>Fermer</button></div>`);
+}
+
+const WEEKDAY_LABEL = ["", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+
+function clockText(item) {
+  const minute = String(item.minute).padStart(2, "0");
+  const hour = String(item.hour ?? 0).padStart(2, "0");
+  if (item.every === "HOUR") return `Toutes les heures, à :${minute}`;
+  if (item.every === "WEEK") return `Chaque ${WEEKDAY_LABEL[item.weekday] ?? "semaine"}, à ${hour}:${minute}`;
+  if (item.every === "MONTH") return `Le ${item.monthDay} de chaque mois, à ${hour}:${minute}`;
+  return `Tous les jours, à ${hour}:${minute}`;
+}
+
+function scheduleTarget(item) {
+  const selector = item.selector ?? {};
+  if (selector.type === "fleet") return "Tout le parc";
+  if (selector.type === "machine") {
+    const machine = machineById(selector.id);
+    return machine ? machineLabel(machine) : selector.id;
+  }
+  if (selector.type === "machines") return `${selector.ids?.length ?? 0} machines`;
+  if (selector.type === "cluster") {
+    const cluster = directory.clusters.find((entry) => entry.id === selector.id);
+    return `${cluster?.name ?? "Cluster"}${selector.includeGuests ? " et ses invités" : ""}`;
+  }
+  if (selector.type === "proxmox-node") {
+    const node = directory.nodes.find((entry) => entry.machineId === selector.id || entry.id === selector.id);
+    return `${node ? nodeOptionLabel(node) : "Nœud"}${selector.includeGuests ? " et ses invités" : ""}`;
+  }
+  return "—";
+}
+
+async function schedulesPage() {
+  await loadDirectory();
+  const page = await api("/schedules");
+  scheduleIndex = page.data ?? [];
+  const rows = scheduleIndex.map((item) => {
+    const last = item.lastError ? escapeHtml(item.lastError) : item.lastJobId ? `<a href="/ui/jobs/${encodeURIComponent(item.lastJobId)}">Travail</a>` : "—";
+    return `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(actionLabel(item.action))}</td><td>${escapeHtml(scheduleTarget(item))}</td><td>${escapeHtml(clockText(item))}</td><td class="muted">${escapeHtml(formatDate(item.nextRunAt))}</td><td>${last}</td><td><label class="node-choice"><input type="checkbox" data-schedule-enabled="${escapeHtml(item.id)}"${item.enabled ? " checked" : ""} /> ${item.enabled ? "Actif" : "En pause"}</label></td><td><button class="ghost" type="button" data-schedule-edit="${escapeHtml(item.id)}">Modifier</button> <button class="ghost" type="button" data-schedule-delete="${escapeHtml(item.id)}">Supprimer</button></td></tr>`;
+  }).join("");
+  return pageHeading("Programmes", "Le serveur lance ces actions à l'heure de Paris, même si cette page est fermée. Une heure manquée pendant un arrêt est rattrapée une seule fois au redémarrage.", `<button class="primary" type="button" data-schedule-new>Nouveau programme</button>`)
+    + table(["Nom", "Action", "Cible", "Rythme", "Prochaine fois", "Dernier lancement", "État", ""], rows || emptyRow(8));
+}
+
+async function openScheduleDialog(scheduleId) {
+  await loadDirectory();
+  const current = scheduleIndex.find((item) => item.id === scheduleId) ?? null;
+  const preferred = current?.action ?? "apt.refresh";
+  const options = ACTIONS.filter((action) => !action.hidden).map((action) => `<option value="${action.name}" ${preferred === action.name ? "selected" : ""}>${escapeHtml(action.label)}</option>`).join("");
+  const online = directory.machines.filter((machine) => machine.status === "RUNNING" || machine.status === "ONLINE");
+  const known = online.length > 0 ? online : directory.machines;
+  const machineOptions = known.map((machine) => `<option value="${escapeHtml(machine.id)}" ${current?.selector?.id === machine.id ? "selected" : ""}>${escapeHtml(machineLabel(machine))}</option>`).join("");
+  const nodeOptions = directory.nodes.map((node) => `<option value="${escapeHtml(node.machineId)}" ${current?.selector?.type === "proxmox-node" && current.selector.id === node.machineId ? "selected" : ""}>${escapeHtml(nodeOptionLabel(node))}</option>`).join("");
+  const clusterOptions = directory.clusters.map((cluster) => `<option value="${escapeHtml(cluster.id)}" ${current?.selector?.id === cluster.id ? "selected" : ""}>${escapeHtml(cluster.name)}</option>`).join("");
+  const picked = new Set(current?.selector?.type === "machines" ? current.selector.ids : []);
+  const picks = known.map((machine) => `<label><input type="checkbox" name="machinePick" value="${escapeHtml(machine.id)}" ${picked.has(machine.id) ? "checked" : ""} /> ${escapeHtml(machineLabel(machine))}</label>`).join("");
+  const every = current?.every ?? "DAY";
+  const weekdays = WEEKDAY_LABEL.slice(1).map((label, index) => `<option value="${index + 1}" ${(current?.weekday ?? 1) === index + 1 ? "selected" : ""}>${label}</option>`).join("");
+  const clock = `${String(current?.hour ?? 7).padStart(2, "0")}:${String(current?.minute ?? 30).padStart(2, "0")}`;
+  const selector = current?.selector?.type ?? "fleet";
+  openDialog(current ? "Modifier le programme" : "Nouveau programme", `<form id="dialog-form" class="form-grid">
+    ${field("Nom", "name", "text", current?.name ?? "Mises à jour du matin")}
+    <div class="field"><label>Action</label><select name="action">${options}</select></div>
+    <div class="field"><label>Cible</label><select name="selector"><option value="fleet" ${selector === "fleet" ? "selected" : ""}>Tout le parc</option><option value="machine" ${selector === "machine" ? "selected" : ""}>Une machine</option><option value="machines" ${selector === "machines" ? "selected" : ""}>Plusieurs machines</option><option value="cluster" ${selector === "cluster" ? "selected" : ""}>Un cluster</option><option value="proxmox-node" ${selector === "proxmox-node" ? "selected" : ""}>Un nœud Proxmox</option></select></div>
+    <div class="field" data-field="machine"><label>Machine</label><select name="machineId">${machineOptions}</select></div>
+    <div class="field" data-field="machines" hidden><label>Machines</label><div class="checks">${picks}</div></div>
+    <div class="field" data-field="cluster" hidden><label>Cluster</label><select name="clusterId">${clusterOptions}</select></div>
+    <div class="field" data-field="node" hidden><label>Nœud</label><select name="nodeId">${nodeOptions}</select></div>
+    <label class="scope" data-field="guests" hidden><input name="includeGuests" type="checkbox" ${current?.selector?.includeGuests !== false ? "checked" : ""} /><span class="switch" aria-hidden="true"></span><span><strong>Tous les invités</strong><small>Le travail couvre aussi chaque LXC et chaque VM.</small></span></label>
+    <div class="field"><label>Rythme</label><select name="every"><option value="HOUR" ${every === "HOUR" ? "selected" : ""}>Toutes les heures</option><option value="DAY" ${every === "DAY" ? "selected" : ""}>Tous les jours</option><option value="WEEK" ${every === "WEEK" ? "selected" : ""}>Toutes les semaines</option><option value="MONTH" ${every === "MONTH" ? "selected" : ""}>Tous les mois</option></select></div>
+    <div class="field" data-field="minute"><label>Minute</label><input name="minute" type="number" min="0" max="59" value="${escapeHtml(String(current?.minute ?? 0))}" /></div>
+    <div class="field" data-field="clock"><label>Heure</label><input name="clock" type="time" value="${escapeHtml(clock)}" /></div>
+    <div class="field" data-field="weekday"><label>Jour</label><select name="weekday">${weekdays}</select></div>
+    <div class="field" data-field="monthday"><label>Jour du mois</label><input name="monthDay" type="number" min="1" max="28" value="${escapeHtml(String(current?.monthDay ?? 1))}" /></div>
+    <div class="field" data-field="unit" hidden><label>Unité systemd</label><input name="unit" type="text" value="${escapeHtml(current?.parameters?.unit ?? "")}" /></div>
+    <div class="field" data-field="lines" hidden><label>Lignes de journal</label><input name="lines" type="number" min="1" max="2000" value="${escapeHtml(String(current?.parameters?.lines ?? 100))}" /></div>
+    <label class="node-choice"><input name="enabled" type="checkbox" ${current?.enabled === false ? "" : "checked"} /> Actif</label>
+    <div class="actions"><button class="ghost" type="button" data-close>Fermer</button><button class="primary" type="submit">${current ? "Enregistrer" : "Créer"}</button></div>
+  </form>`, async (form) => {
+    const data = formData(form);
+    const chosen = ACTIONS.find((action) => action.name === data.action);
+    const target = buildSelector(form, data);
+    if (target.type === "machine" && !target.id) throw new Error("Choisir une machine");
+    if (target.type === "machines" && target.ids.length === 0) throw new Error("Choisir au moins une machine");
+    if ((target.type === "cluster" || target.type === "proxmox-node") && !target.id) throw new Error("Choisir une cible");
+    const clockParts = (data.clock || "07:30").split(":");
+    const minute = data.every === "HOUR" ? Number(data.minute) : Number(clockParts[1]);
+    const hour = data.every === "HOUR" ? null : Number(clockParts[0]);
+    const parameters = {};
+    if (chosen?.unit) parameters.unit = data.unit;
+    if (chosen?.lines && data.lines) parameters.lines = Number(data.lines);
+    const body = {
+      name: data.name,
+      enabled: data.enabled === "on",
+      action: data.action,
+      selector: target,
+      every: data.every,
+      minute,
+      hour,
+      weekday: data.every === "WEEK" ? Number(data.weekday) : null,
+      monthDay: data.every === "MONTH" ? Number(data.monthDay) : null,
+      ...(Object.keys(parameters).length > 0 ? { parameters } : { parameters: null }),
+    };
+    if (current) await api(`/schedules/${encodeURIComponent(current.id)}`, { method: "PATCH", body });
+    else await api("/schedules", { method: "POST", body });
+    toast(current ? "Programme modifié" : "Programme créé");
+    closeDialog();
+    void render();
+  });
+  const form = document.querySelector("#dialog-form");
+  if (form instanceof HTMLFormElement) {
+    const sync = () => {
+      syncActionFields(form);
+      const data = formData(form);
+      setHidden(form, "minute", data.every !== "HOUR");
+      setHidden(form, "clock", data.every === "HOUR");
+      setHidden(form, "weekday", data.every !== "WEEK");
+      setHidden(form, "monthday", data.every !== "MONTH");
+    };
+    form.addEventListener("change", sync);
+    sync();
+  }
 }
 
 async function openActionDialog(machineId, machineType) {

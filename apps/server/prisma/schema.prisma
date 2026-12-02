@@ -319,3 +319,27 @@ model Alert {
 
   @@index([resolvedAt])
 }
+
+/// Programme lancé par le processus Node, à l'heure de Paris.
+model Schedule {
+  id         String    @id @default(uuid())
+  name       String
+  enabled    Boolean   @default(true)
+  action     String
+  selector   Json
+  parameters Json?
+  every      String
+  minute     Int
+  hour       Int?
+  weekday    Int?
+  monthDay   Int?
+  timezone   String
+  nextRunAt  DateTime
+  lastRunAt  DateTime?
+  lastJobId  String?
+  lastError  String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt])
+}

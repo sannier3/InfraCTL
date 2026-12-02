@@ -20,6 +20,7 @@ import type {
   PageQuery,
   PackageHit,
   ProxmoxNodeRecord,
+  ScheduleRecord,
   UpdateCount,
   UpdateSnapshotRecord,
 } from "./records.js";
@@ -57,6 +58,33 @@ async function clusterForeignKeyExists(prisma: PrismaClient): Promise<boolean> {
       AND CONSTRAINT_NAME = 'MachineProxmoxLink_clusterId_fkey'
   `;
   return rows.length > 0;
+}
+
+export async function ensureSchedules(prisma: PrismaClient): Promise<void> {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS Schedule (
+      id VARCHAR(36) NOT NULL,
+      name VARCHAR(128) NOT NULL,
+      enabled TINYINT(1) NOT NULL DEFAULT 1,
+      action VARCHAR(64) NOT NULL,
+      selector JSON NOT NULL,
+      parameters JSON NULL,
+      \`every\` VARCHAR(8) NOT NULL,
+      minute INTEGER NOT NULL,
+      hour INTEGER NULL,
+      weekday INTEGER NULL,
+      monthDay INTEGER NULL,
+      timezone VARCHAR(64) NOT NULL,
+      nextRunAt DATETIME(3) NOT NULL,
+      lastRunAt DATETIME(3) NULL,
+      lastJobId VARCHAR(36) NULL,
+      lastError VARCHAR(500) NULL,
+      createdAt DATETIME(3) NOT NULL,
+      updatedAt DATETIME(3) NOT NULL,
+      PRIMARY KEY (id),
+      INDEX Schedule_enabled_nextRunAt_idx (enabled, nextRunAt)
+    )
+  `);
 }
 
 export async function ensureNodeScopedGuests(prisma: PrismaClient): Promise<void> {
@@ -692,6 +720,134 @@ export class PrismaStore implements Store {
   async findAlertByDedupe(dedupeKey: string): Promise<AlertRecord | null> {
     return this.prisma.alert.findUnique({ where: { dedupeKey } });
   }
+
+  async listSchedules(): Promise<ScheduleRecord[]> {
+    const rows = await this.prisma.$queryRaw<ScheduleRow[]>`
+      SELECT id, name, enabled, action, selector, parameters, \`every\`, minute, hour, weekday, monthDay, timezone, nextRunAt, lastRunAt, lastJobId, lastError, createdAt, updatedAt
+      FROM Schedule
+      ORDER BY name ASC, nextRunAt ASC
+    `;
+    return rows.map(mapSchedule);
+  }
+
+  async listDueSchedules(now: Date): Promise<ScheduleRecord[]> {
+    const rows = await this.prisma.$queryRaw<ScheduleRow[]>`
+      SELECT id, name, enabled, action, selector, parameters, \`every\`, minute, hour, weekday, monthDay, timezone, nextRunAt, lastRunAt, lastJobId, lastError, createdAt, updatedAt
+      FROM Schedule
+      WHERE enabled = 1 AND nextRunAt <= ${now}
+      ORDER BY nextRunAt ASC
+    `;
+    return rows.map(mapSchedule);
+  }
+
+  async findSchedule(id: string): Promise<ScheduleRecord | null> {
+    const rows = await this.prisma.$queryRaw<ScheduleRow[]>`
+      SELECT id, name, enabled, action, selector, parameters, \`every\`, minute, hour, weekday, monthDay, timezone, nextRunAt, lastRunAt, lastJobId, lastError, createdAt, updatedAt
+      FROM Schedule
+      WHERE id = ${id}
+      LIMIT 1
+    `;
+    return rows[0] ? mapSchedule(rows[0]) : null;
+  }
+
+  async insertSchedule(schedule: ScheduleRecord): Promise<void> {
+    await this.writeSchedule(schedule, true);
+  }
+
+  async saveSchedule(schedule: ScheduleRecord): Promise<void> {
+    await this.writeSchedule(schedule, false);
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.prisma.$executeRaw`DELETE FROM Schedule WHERE id = ${id}`;
+  }
+
+  private async writeSchedule(schedule: ScheduleRecord, insert: boolean): Promise<void> {
+    const selector = JSON.stringify(schedule.selector);
+    const parameters = schedule.parameters ? JSON.stringify(schedule.parameters) : null;
+    const enabled = schedule.enabled ? 1 : 0;
+    if (insert) {
+      await this.prisma.$executeRaw`
+        INSERT INTO Schedule (id, name, enabled, action, selector, parameters, \`every\`, minute, hour, weekday, monthDay, timezone, nextRunAt, lastRunAt, lastJobId, lastError, createdAt, updatedAt)
+        VALUES (
+          ${schedule.id}, ${schedule.name}, ${enabled}, ${schedule.action}, CAST(${selector} AS JSON), CAST(${parameters} AS JSON),
+          ${schedule.every}, ${schedule.minute}, ${schedule.hour}, ${schedule.weekday}, ${schedule.monthDay},
+          ${schedule.timezone}, ${schedule.nextRunAt}, ${schedule.lastRunAt}, ${schedule.lastJobId}, ${schedule.lastError},
+          ${schedule.createdAt}, ${schedule.updatedAt}
+        )
+      `;
+      return;
+    }
+    await this.prisma.$executeRaw`
+      UPDATE Schedule
+      SET name = ${schedule.name}, enabled = ${enabled}, action = ${schedule.action}, selector = CAST(${selector} AS JSON),
+          parameters = CAST(${parameters} AS JSON), \`every\` = ${schedule.every}, minute = ${schedule.minute}, hour = ${schedule.hour},
+          weekday = ${schedule.weekday}, monthDay = ${schedule.monthDay}, timezone = ${schedule.timezone},
+          nextRunAt = ${schedule.nextRunAt}, lastRunAt = ${schedule.lastRunAt}, lastJobId = ${schedule.lastJobId},
+          lastError = ${schedule.lastError}, updatedAt = ${schedule.updatedAt}
+      WHERE id = ${schedule.id}
+    `;
+  }
+}
+
+type ScheduleRow = {
+  id: string;
+  name: string;
+  enabled: number | boolean | bigint;
+  action: string;
+  selector: unknown;
+  parameters: unknown;
+  every: ScheduleRecord["every"];
+  minute: number | bigint;
+  hour: number | bigint | null;
+  weekday: number | bigint | null;
+  monthDay: number | bigint | null;
+  timezone: string;
+  nextRunAt: Date | string;
+  lastRunAt: Date | string | null;
+  lastJobId: string | null;
+  lastError: string | null;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+};
+
+function mapSchedule(row: ScheduleRow): ScheduleRecord {
+  const selector = jsonValue<ScheduleRecord["selector"]>(row.selector);
+  const parameters = row.parameters == null ? null : jsonValue<ScheduleRecord["parameters"]>(row.parameters);
+  return {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled === true || row.enabled === 1 || row.enabled === 1n,
+    action: row.action,
+    selector,
+    parameters,
+    every: row.every,
+    minute: Number(row.minute),
+    hour: row.hour == null ? null : Number(row.hour),
+    weekday: row.weekday == null ? null : Number(row.weekday),
+    monthDay: row.monthDay == null ? null : Number(row.monthDay),
+    timezone: row.timezone,
+    nextRunAt: asDate(row.nextRunAt),
+    lastRunAt: row.lastRunAt == null ? null : asDate(row.lastRunAt),
+    lastJobId: row.lastJobId,
+    lastError: row.lastError,
+    createdAt: asDate(row.createdAt),
+    updatedAt: asDate(row.updatedAt),
+  };
+}
+
+function jsonValue<T>(value: unknown): T {
+  if (typeof value === "string") {
+    return JSON.parse(value) as T;
+  }
+  if (value instanceof Uint8Array) {
+    return JSON.parse(Buffer.from(value).toString("utf8")) as T;
+  }
+  return value as T;
+}
+
+function asDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
 }
 
 function mapAgent(row: {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionCategorySchema, machineTypeSchema, metricsSourceSchema } from "@infra/schemas";
+import { actionCategorySchema, actionParametersSchema, machineTypeSchema, metricsSourceSchema, selectorSchema } from "@infra/schemas";
 
 export const errorResponseSchema = z
   .object({
@@ -163,6 +163,48 @@ export function pageSchema<T extends z.ZodTypeAny>(item: T) {
     })
     .strict();
 }
+
+const scheduleEverySchema = z.enum(["HOUR", "DAY", "WEEK", "MONTH"]);
+
+export const scheduleBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(128),
+    enabled: z.boolean().optional(),
+    action: z.string().trim().min(1).max(64),
+    selector: selectorSchema,
+    parameters: actionParametersSchema.nullable().optional(),
+    every: scheduleEverySchema,
+    minute: z.number().int().min(0).max(59),
+    hour: z.number().int().min(0).max(23).nullable().optional(),
+    weekday: z.number().int().min(1).max(7).nullable().optional(),
+    monthDay: z.number().int().min(1).max(28).nullable().optional(),
+  })
+  .strict();
+
+export const schedulePatchSchema = scheduleBodySchema.partial().strict();
+
+export const scheduleResponseSchema = z
+  .object({
+    id: z.string().uuid(),
+    name: z.string(),
+    enabled: z.boolean(),
+    action: z.string(),
+    selector: selectorSchema,
+    parameters: actionParametersSchema.nullable(),
+    every: scheduleEverySchema,
+    minute: z.number().int(),
+    hour: z.number().int().nullable(),
+    weekday: z.number().int().nullable(),
+    monthDay: z.number().int().nullable(),
+    timezone: z.string(),
+    nextRunAt: z.string().datetime(),
+    lastRunAt: z.string().datetime().nullable(),
+    lastJobId: z.string().uuid().nullable(),
+    lastError: z.string().nullable(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
 
 export function withErrors(success: z.ZodTypeAny, status = 200): Record<number, z.ZodTypeAny> {
   return {

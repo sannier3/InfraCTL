@@ -39,6 +39,7 @@ import { createSessionService } from "../ui/session.js";
 import { AgentSettingsStore, agentRuntimeSchema } from "../config/agent-settings.js";
 import { applySettingsPatch, copySettings, publicSettings, settingsPatchSchema, writeServerConfig } from "../config/settings.js";
 import { formatConfigIssues } from "@infra/schemas";
+import type { ScheduleRecord } from "../database/records.js";
 import type { Store } from "../database/store.js";
 import { AppError } from "../errors.js";
 import { InventoryService } from "../inventory/service.js";
@@ -47,6 +48,7 @@ import { JobService, type Principal } from "../jobs/service.js";
 import { Mutex } from "../lock.js";
 import { JobWaitHub } from "../scheduler/hub.js";
 import { Scheduler } from "../scheduler/scheduler.js";
+import { ScheduleService } from "../schedules/service.js";
 import type { ServerConfig } from "@infra/schemas";
 import {
   agentResponseSchema,
@@ -56,6 +58,9 @@ import {
   logResponseSchema,
   machineResponseSchema,
   pageSchema,
+  scheduleBodySchema,
+  schedulePatchSchema,
+  scheduleResponseSchema,
   withErrors,
 } from "./http-schemas.js";
 import { presentAgent, presentJob, presentLog, presentMachine, presentPage, proxmoxIdentity, iso } from "./present.js";
@@ -272,7 +277,8 @@ export async function buildApp(deps: AppDeps): Promise<{
     hideStoppedAfterSeconds: deps.config.inventory.hideStoppedAfterSeconds,
   });
   const agents = new AgentAdmin(deps.store, key);
-  const scheduler = new Scheduler(jobs, inventory, deps.store, hub, {
+  const programs = new ScheduleService(deps.store, jobs);
+  const scheduler = new Scheduler(jobs, inventory, deps.store, hub, programs, {
     tickMs: deps.config.scheduler.tickMs,
     noncePurgeEveryTicks: deps.config.scheduler.noncePurgeEveryTicks,
     metricPurgeEveryTicks: deps.config.scheduler.metricPurgeEveryTicks,
@@ -777,6 +783,22 @@ export async function buildApp(deps: AppDeps): Promise<{
     scope.post("/jobs/:id/acknowledge", { schema: { params: idParams, response: withErrors(jobResponseSchema) } }, async (request) => {
       return presentJob(await jobs.acknowledge(principalOf(request.principal), request.params.id, now()));
     });
+    scope.get("/schedules", { schema: { response: withErrors(z.object({ data: z.array(scheduleResponseSchema) }).strict()) } }, async () => {
+      return { data: (await programs.list()).map(presentSchedule) };
+    });
+    scope.post("/schedules", { schema: { body: scheduleBodySchema, response: withErrors(scheduleResponseSchema) } }, async (request) => {
+      requireAdmin(request.principal);
+      return presentSchedule(await programs.create(request.body, now()));
+    });
+    scope.patch("/schedules/:id", { schema: { params: idParams, body: schedulePatchSchema, response: withErrors(scheduleResponseSchema) } }, async (request) => {
+      requireAdmin(request.principal);
+      return presentSchedule(await programs.update(request.params.id, request.body, now()));
+    });
+    scope.delete("/schedules/:id", { schema: { params: idParams, response: withErrors(z.object({ status: z.literal("ok") }).strict()) } }, async (request) => {
+      requireAdmin(request.principal);
+      await programs.remove(request.params.id);
+      return { status: "ok" as const };
+    });
     scope.get("/alerts", { schema: { querystring: alertQuery, response: withErrors(pageSchema(alertSchema)) } }, async (request) => {
       const page = await deps.store.listAlerts({
         page: request.query.page,
@@ -955,6 +977,29 @@ function aggregatePackages(hits: Array<{ machineId: string; name: string; curren
       machines: [...group.machines.values()],
     }))
     .sort((left, right) => right.machineCount - left.machineCount || left.name.localeCompare(right.name, "fr"));
+}
+
+function presentSchedule(schedule: ScheduleRecord) {
+  return {
+    id: schedule.id,
+    name: schedule.name,
+    enabled: schedule.enabled,
+    action: schedule.action,
+    selector: schedule.selector,
+    parameters: schedule.parameters,
+    every: schedule.every,
+    minute: schedule.minute,
+    hour: schedule.hour,
+    weekday: schedule.weekday,
+    monthDay: schedule.monthDay,
+    timezone: schedule.timezone,
+    nextRunAt: schedule.nextRunAt.toISOString(),
+    lastRunAt: schedule.lastRunAt ? schedule.lastRunAt.toISOString() : null,
+    lastJobId: schedule.lastJobId,
+    lastError: schedule.lastError,
+    createdAt: schedule.createdAt.toISOString(),
+    updatedAt: schedule.updatedAt.toISOString(),
+  };
 }
 
 function principalOf(principal: Principal | null | undefined): Principal {

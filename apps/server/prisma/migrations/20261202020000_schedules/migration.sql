@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS `Schedule` (
+  `id` VARCHAR(36) NOT NULL,
+  `name` VARCHAR(128) NOT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `action` VARCHAR(64) NOT NULL,
+  `selector` JSON NOT NULL,
+  `parameters` JSON NULL,
+  `every` VARCHAR(8) NOT NULL,
+  `minute` INTEGER NOT NULL,
+  `hour` INTEGER NULL,
+  `weekday` INTEGER NULL,
+  `monthDay` INTEGER NULL,
+  `timezone` VARCHAR(64) NOT NULL,
+  `nextRunAt` DATETIME(3) NOT NULL,
+  `lastRunAt` DATETIME(3) NULL,
+  `lastJobId` VARCHAR(36) NULL,
+  `lastError` VARCHAR(500) NULL,
+  `createdAt` DATETIME(3) NOT NULL,
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `Schedule_enabled_nextRunAt_idx` (`enabled`, `nextRunAt`)
+);

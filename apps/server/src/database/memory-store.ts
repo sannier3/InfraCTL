@@ -9,6 +9,7 @@ import type {
   JobRecord,
   JobUpdate,
   LinkRecord,
+  ScheduleRecord,
   MachineListQuery,
   MachineRecord,
   MachineUpdate,
@@ -49,6 +50,7 @@ export class MemoryStore implements Store {
   private readonly logs: JobLogRecord[] = [];
   private readonly logSequence = new Map<string, number>();
   private readonly alerts = new Map<string, AlertRecord>();
+  private readonly schedules = new Map<string, ScheduleRecord>();
 
   async ping(): Promise<void> {
     return undefined;
@@ -534,5 +536,38 @@ export class MemoryStore implements Store {
   async findAlertByDedupe(dedupeKey: string): Promise<AlertRecord | null> {
     const alert = [...this.alerts.values()].find((item) => item.dedupeKey === dedupeKey);
     return alert ? clone(alert) : null;
+  }
+
+  async listSchedules(): Promise<ScheduleRecord[]> {
+    return [...this.schedules.values()]
+      .sort((left, right) => left.name.localeCompare(right.name, "fr") || left.nextRunAt.getTime() - right.nextRunAt.getTime())
+      .map((item) => clone(item));
+  }
+
+  async listDueSchedules(now: Date): Promise<ScheduleRecord[]> {
+    return [...this.schedules.values()]
+      .filter((item) => item.enabled && item.nextRunAt.getTime() <= now.getTime())
+      .sort((left, right) => left.nextRunAt.getTime() - right.nextRunAt.getTime())
+      .map((item) => clone(item));
+  }
+
+  async findSchedule(id: string): Promise<ScheduleRecord | null> {
+    const schedule = this.schedules.get(id);
+    return schedule ? clone(schedule) : null;
+  }
+
+  async insertSchedule(schedule: ScheduleRecord): Promise<void> {
+    this.schedules.set(schedule.id, clone(schedule));
+  }
+
+  async saveSchedule(schedule: ScheduleRecord): Promise<void> {
+    if (!this.schedules.has(schedule.id)) {
+      return;
+    }
+    this.schedules.set(schedule.id, clone(schedule));
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    this.schedules.delete(id);
   }
 }

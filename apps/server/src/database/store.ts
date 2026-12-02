@@ -3,6 +3,7 @@ import type {
   AgentUpdate,
   AlertRecord,
   ClusterRecord,
+  ScheduleRecord,
   JobListQuery,
   JobLogRecord,
   JobRecord,
@@ -90,4 +91,10 @@ export interface Store {
   resolveAlert(dedupeKey: string, now: Date): Promise<void>;
   listAlerts(query: PageQuery & { openOnly: boolean }): Promise<Page<AlertRecord>>;
   findAlertByDedupe(dedupeKey: string): Promise<AlertRecord | null>;
+  listSchedules(): Promise<ScheduleRecord[]>;
+  listDueSchedules(now: Date): Promise<ScheduleRecord[]>;
+  findSchedule(id: string): Promise<ScheduleRecord | null>;
+  insertSchedule(schedule: ScheduleRecord): Promise<void>;
+  saveSchedule(schedule: ScheduleRecord): Promise<void>;
+  deleteSchedule(id: string): Promise<void>;
 }
