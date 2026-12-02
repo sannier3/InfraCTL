@@ -364,7 +364,13 @@ export async function buildApp(deps: AppDeps): Promise<{
     if (statusCode >= 400 && statusCode < 500) {
       return reply.code(statusCode).send({ error: { code: ERROR_CODES.VALIDATION_ERROR, message: "requête invalide" } });
     }
-    request.log.error({ name: error instanceof Error ? error.name : "Error" }, "erreur interne");
+    request.log.error(
+      {
+        name: error instanceof Error ? error.name : "Error",
+        detail: error instanceof Error ? error.message.slice(0, 300) : "",
+      },
+      "erreur interne",
+    );
     return reply.code(500).send({ error: { code: "INTERNAL", message: "erreur interne" } });
   });
   app.setNotFoundHandler((_request, reply) => {

@@ -770,7 +770,7 @@ export class PrismaStore implements Store {
       await this.prisma.$executeRaw`
         INSERT INTO Schedule (id, name, enabled, action, selector, parameters, \`every\`, minute, hour, weekday, monthDay, timezone, nextRunAt, lastRunAt, lastJobId, lastError, createdAt, updatedAt)
         VALUES (
-          ${schedule.id}, ${schedule.name}, ${enabled}, ${schedule.action}, CAST(${selector} AS JSON), CAST(${parameters} AS JSON),
+          ${schedule.id}, ${schedule.name}, ${enabled}, ${schedule.action}, ${selector}, ${parameters},
           ${schedule.every}, ${schedule.minute}, ${schedule.hour}, ${schedule.weekday}, ${schedule.monthDay},
           ${schedule.timezone}, ${schedule.nextRunAt}, ${schedule.lastRunAt}, ${schedule.lastJobId}, ${schedule.lastError},
           ${schedule.createdAt}, ${schedule.updatedAt}
@@ -780,8 +780,8 @@ export class PrismaStore implements Store {
     }
     await this.prisma.$executeRaw`
       UPDATE Schedule
-      SET name = ${schedule.name}, enabled = ${enabled}, action = ${schedule.action}, selector = CAST(${selector} AS JSON),
-          parameters = CAST(${parameters} AS JSON), \`every\` = ${schedule.every}, minute = ${schedule.minute}, hour = ${schedule.hour},
+      SET name = ${schedule.name}, enabled = ${enabled}, action = ${schedule.action}, selector = ${selector},
+          parameters = ${parameters}, \`every\` = ${schedule.every}, minute = ${schedule.minute}, hour = ${schedule.hour},
           weekday = ${schedule.weekday}, monthDay = ${schedule.monthDay}, timezone = ${schedule.timezone},
           nextRunAt = ${schedule.nextRunAt}, lastRunAt = ${schedule.lastRunAt}, lastJobId = ${schedule.lastJobId},
           lastError = ${schedule.lastError}, updatedAt = ${schedule.updatedAt}
