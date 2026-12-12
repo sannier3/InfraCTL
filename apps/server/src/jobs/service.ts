@@ -232,6 +232,44 @@ export class JobService {
     await this.refreshOpenParents(now);
   }
 
+  async failInFlightUnlocked(now: Date): Promise<void> {
+    const jobs = await this.store.listJobsByStatuses(["QUEUED", "ASSIGNED", "RUNNING"]);
+    const startedParents = new Set<string>();
+    for (const job of jobs) {
+      if (job.executionKind === "PARENT" && (job.status === "RUNNING" || job.startedAt !== null)) {
+        startedParents.add(job.id);
+      }
+      if (job.parentId && (job.status === "ASSIGNED" || job.status === "RUNNING")) {
+        startedParents.add(job.parentId);
+      }
+    }
+    for (const job of jobs) {
+      if (job.executionKind !== "LEAF") {
+        continue;
+      }
+      const inFlight = job.status === "ASSIGNED" || job.status === "RUNNING";
+      const leftover = job.status === "QUEUED" && job.parentId !== null && startedParents.has(job.parentId);
+      if (!inFlight && !leftover) {
+        continue;
+      }
+      const startedAt = job.startedAt ?? job.assignedAt ?? job.createdAt;
+      await this.transition(
+        job,
+        "FAILED",
+        {
+          finishedAt: now,
+          exitCode: 1,
+          durationMs: elapsedMs(startedAt, now) ?? 0,
+          errorCode: ERROR_CODES.AGENT_SHUTDOWN,
+          errorMessage: "le serveur a redémarré pendant ce travail ; la tâche est en échec et n'est pas relancée",
+        },
+        now,
+      );
+      await this.system(job.id, now, "échec au redémarrage du serveur");
+    }
+    await this.refreshOpenParents(now);
+  }
+
   async recoverUnlocked(now: Date): Promise<void> {
     const jobs = await this.store.listJobsByStatuses(["ASSIGNED", "RUNNING"]);
     const agents = await this.store.listAgents();

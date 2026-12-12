@@ -892,6 +892,7 @@ export async function buildApp(deps: AppDeps): Promise<{
   }, { prefix: "/api/v1/agent" });
 
   if (deps.startScheduler !== false) {
+    await jobs.run(() => jobs.failInFlightUnlocked(now()));
     scheduler.start();
     void scheduler.tick();
   }

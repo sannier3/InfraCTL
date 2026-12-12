@@ -5,7 +5,9 @@ import { buildApp } from "../src/api/app.js";
 import { MemoryStore } from "../src/database/memory-store.js";
 import type { JobRecord, MachineRecord } from "../src/database/records.js";
 import { evaluateAdmission } from "../src/jobs/admission.js";
+import { JobService } from "../src/jobs/service.js";
 import { aggregateParentStatus, parentOutcome } from "../src/jobs/parents.js";
+import { Mutex } from "../src/lock.js";
 import { registerAgent, signed, testConfig } from "./helpers.js";
 
 const NOW = new Date("2026-01-15T12:00:00.000Z");
@@ -306,6 +308,85 @@ describe("API et scheduler", () => {
       agents: [{ id: "pve01", presence: "ONLINE", maxConcurrency: 7, capabilities: ["apt", "lxc.exec"], aptConcurrency: 7 }],
       machine: third,
     })).toEqual({ decision: "assign", agentId: "pve01" });
+  });
+
+  it("clôt au redémarrage un travail déjà commencé et laisse un lot encore en file", async () => {
+    const store = new MemoryStore();
+    const jobs = new JobService(store, new Mutex(), {
+      global: 20,
+      perAgent: 4,
+      perProxmoxNode: 4,
+      aptPerProxmoxNode: 2,
+      perMachineWrite: 1,
+      proxmoxHostMaintenancePerCluster: 1,
+    }, 30_000, 15_000);
+    const parent = randomUUID();
+    const done = randomUUID();
+    const running = randomUUID();
+    const waiting = randomUUID();
+    const freshParent = randomUUID();
+    const fresh = randomUUID();
+    await store.insertJob(job({
+      id: parent,
+      machineId: null,
+      action: "apt.check",
+      category: "READ",
+      status: "RUNNING",
+      executionKind: "PARENT",
+      startedAt: NOW,
+      result: { counts: {} },
+    }));
+    await store.insertJob(job({
+      id: done,
+      machineId: randomUUID(),
+      parentId: parent,
+      action: "apt.check",
+      category: "READ",
+      status: "SUCCESS",
+      finishedAt: NOW,
+      exitCode: 0,
+    }));
+    await store.insertJob(job({
+      id: running,
+      machineId: randomUUID(),
+      parentId: parent,
+      action: "apt.check",
+      category: "READ",
+      status: "RUNNING",
+    }));
+    await store.insertJob(job({
+      id: waiting,
+      machineId: randomUUID(),
+      parentId: parent,
+      action: "apt.check",
+      category: "READ",
+      status: "QUEUED",
+    }));
+    await store.insertJob(job({
+      id: freshParent,
+      machineId: null,
+      action: "apt.check",
+      category: "READ",
+      status: "QUEUED",
+      executionKind: "PARENT",
+    }));
+    await store.insertJob(job({
+      id: fresh,
+      machineId: randomUUID(),
+      parentId: freshParent,
+      action: "apt.check",
+      category: "READ",
+      status: "QUEUED",
+    }));
+    await jobs.failInFlightUnlocked(NOW);
+    expect((await store.findJob(done))?.status).toBe("SUCCESS");
+    expect((await store.findJob(running))?.status).toBe("FAILED");
+    expect((await store.findJob(waiting))?.status).toBe("FAILED");
+    expect((await store.findJob(parent))?.status).toBe("FAILED");
+    const counts = (await store.findJob(parent))?.result as { counts?: Record<string, number> };
+    expect(counts.counts).toMatchObject({ SUCCESS: 1, FAILED: 2 });
+    expect((await store.findJob(fresh))?.status).toBe("QUEUED");
+    expect((await store.findJob(freshParent))?.status).toBe("QUEUED");
   });
 });
 
