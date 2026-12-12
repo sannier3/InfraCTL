@@ -326,11 +326,32 @@ export class PrismaStore implements Store {
   }
 
   async upsertNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord> {
+    const owned = await this.prisma.proxmoxNode.findUnique({ where: { machineId: node.machineId } });
+    if (owned) {
+      return this.saveNode({ ...owned, clusterId: node.clusterId, name: node.name, agentId: node.agentId, version: node.version });
+    }
     return this.prisma.proxmoxNode.upsert({
       where: { clusterId_name: { clusterId: node.clusterId, name: node.name } },
       create: node,
       update: { machineId: node.machineId, agentId: node.agentId, version: node.version },
     });
+  }
+
+  async saveNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord> {
+    return this.prisma.proxmoxNode.update({
+      where: { id: node.id },
+      data: {
+        clusterId: node.clusterId,
+        name: node.name,
+        machineId: node.machineId,
+        agentId: node.agentId,
+        version: node.version,
+      },
+    });
+  }
+
+  async deleteNode(id: string): Promise<void> {
+    await this.prisma.proxmoxNode.delete({ where: { id } });
   }
 
   async listNodes(): Promise<ProxmoxNodeRecord[]> {

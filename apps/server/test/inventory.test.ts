@@ -140,6 +140,56 @@ describe("présence et inventaire", () => {
     expect((await store.findMachine(vm.id))?.agentId).toBe("vm-agent");
   });
 
+  it("renomme le nœud quand le PVE change de nom et conserve ses invités", async () => {
+    const store = new MemoryStore();
+    const inventory = service(store);
+    await store.insertAgent({ secretCiphertext: "x", agent: agent("pve01", "proxmox-node") });
+    await inventory.applyInventory("pve01", nodeInventory("ancien", "pve", [{ vmid: 112, guestType: "LXC", name: "ct", status: "running" }]), NOW);
+    const before = (await store.listNodes())[0];
+    const linkBefore = await store.findLinkByNodeGuest(before!.id, 112);
+    await inventory.applyInventory("pve01", nodeInventory("nouveau", "pve", [{ vmid: 112, guestType: "LXC", name: "ct", status: "running" }]), NOW);
+    const nodes = await store.listNodes();
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.id).toBe(before?.id);
+    expect(nodes[0]?.name).toBe("nouveau");
+    expect((await store.findLinkByNodeGuest(before!.id, 112))?.machineId).toBe(linkBefore?.machineId);
+    expect((await store.findMachineByAgent("pve01"))?.hostname).toBe("nouveau");
+    expect(await store.findLinksByGuest((await store.findCluster("pve"))!.id, 112)).toHaveLength(1);
+  });
+
+  it("réunit un LXC resté sur l'ancien nom du même agent", async () => {
+    const store = new MemoryStore();
+    const inventory = service(store);
+    await store.insertAgent({ secretCiphertext: "x", agent: agent("pve01", "proxmox-node") });
+    await inventory.applyInventory("pve01", nodeInventory("ancien", "pve", [{ vmid: 112, guestType: "LXC", name: "ct", status: "running" }]), NOW);
+    const live = (await store.listNodes())[0]!;
+    const clusterId = live.clusterId;
+    const staleMachine = machine(randomUUID(), "RUNNING", NOW, "PROXMOX_NODE");
+    await store.insertMachine(staleMachine);
+    const stale = await store.upsertNode({
+      id: randomUUID(),
+      clusterId,
+      name: "fantome",
+      machineId: staleMachine.id,
+      agentId: "pve01",
+      version: "8.2.2",
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const duplicate = machine(randomUUID(), "RUNNING", NOW, "LXC");
+    duplicate.displayName = "ct-ancien";
+    await store.insertMachine(duplicate);
+    await store.upsertLink({ machineId: duplicate.id, clusterId, currentNodeId: stale.id, vmid: 112, guestType: "LXC" });
+    await inventory.applyInventory("pve01", nodeInventory("nouveau", "pve", [{ vmid: 112, guestType: "LXC", name: "ct", status: "running" }]), NOW);
+    const nodes = await store.listNodes();
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.name).toBe("nouveau");
+    const links = await store.findLinksByGuest(clusterId, 112);
+    expect(links).toHaveLength(1);
+    expect(links[0]?.currentNodeId).toBe(live.id);
+    expect((await store.findMachine(duplicate.id))?.hiddenAt).not.toBeNull();
+  });
+
   it("retire le lien d'une VM qui a un agent et laisse l'inventaire recréer le guest", async () => {
     const store = new MemoryStore();
     const inventory = service(store);

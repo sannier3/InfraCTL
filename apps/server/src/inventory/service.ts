@@ -241,16 +241,7 @@ export class InventoryService {
       now,
       details: detailsFrom(body, existing?.details ?? null),
     });
-    const node = await this.store.upsertNode({
-      id: randomUUID(),
-      clusterId: cluster.id,
-      name: body.node.name,
-      machineId: machine.id,
-      agentId: agent.id,
-      version: body.node.version ?? null,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const node = await this.reconcileNode(agent, machine.id, cluster.id, body.node.name, body.node.version ?? null, now);
     const reported = new Set<number>();
     for (const guest of body.guests ?? []) {
       reported.add(guest.vmid);
@@ -270,6 +261,111 @@ export class InventoryService {
       }
     }
     return (await this.store.findMachine(machine.id)) ?? machine;
+  }
+
+  private async reconcileNode(
+    agent: AgentRecord,
+    machineId: string,
+    clusterId: string,
+    name: string,
+    version: string | null,
+    now: Date,
+  ): Promise<ProxmoxNodeRecord> {
+    const nodes = await this.store.listNodes();
+    let keeper = await this.store.findNodeByMachine(machineId);
+    const claimed = nodes.find((node) => node.clusterId === clusterId && node.name === name) ?? null;
+    if (!keeper && claimed && (await this.canAbsorbNode(claimed, agent.id))) {
+      const previousMachineId = claimed.machineId;
+      keeper = await this.store.saveNode({
+        ...claimed,
+        clusterId,
+        name,
+        machineId,
+        agentId: agent.id,
+        version,
+        updatedAt: now,
+      });
+      if (previousMachineId !== machineId) {
+        const previous = await this.store.findMachine(previousMachineId);
+        if (previous?.type === "PROXMOX_NODE") {
+          await this.store.updateMachine(previous.id, { status: "STOPPED", hiddenAt: now, lastStateChangeAt: now });
+        }
+      }
+    }
+    if (keeper && claimed && claimed.id !== keeper.id && !(await this.canAbsorbNode(claimed, agent.id))) {
+      throw new AppError(409, ERROR_CODES.CONFLICT, "un nœud en ligne porte déjà ce nom");
+    }
+    if (!keeper) {
+      return this.store.upsertNode({
+        id: randomUUID(),
+        clusterId,
+        name,
+        machineId,
+        agentId: agent.id,
+        version,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    for (const other of await this.store.listNodes()) {
+      if (other.id === keeper.id) {
+        continue;
+      }
+      const sameAgent = other.agentId === agent.id;
+      const sameName = other.clusterId === clusterId && other.name === name;
+      if ((!sameAgent && !sameName) || !(await this.canAbsorbNode(other, agent.id))) {
+        continue;
+      }
+      await this.retireNode(other, keeper, now);
+    }
+    return this.store.saveNode({
+      ...keeper,
+      clusterId,
+      name,
+      machineId,
+      agentId: agent.id,
+      version,
+      updatedAt: now,
+    });
+  }
+
+  private async canAbsorbNode(node: ProxmoxNodeRecord, agentId: string): Promise<boolean> {
+    if (!node.agentId || node.agentId === agentId) {
+      return true;
+    }
+    const owner = await this.store.findAgent(node.agentId);
+    return owner?.presence !== "ONLINE";
+  }
+
+  private async retireNode(stale: ProxmoxNodeRecord, keeper: ProxmoxNodeRecord, now: Date): Promise<void> {
+    const links = await this.store.listLinks();
+    for (const link of links) {
+      if (link.currentNodeId !== stale.id) {
+        continue;
+      }
+      const kept = await this.store.findLinkByNodeGuest(keeper.id, link.vmid);
+      if (!kept) {
+        await this.store.upsertLink({ ...link, clusterId: keeper.clusterId, currentNodeId: keeper.id });
+        continue;
+      }
+      const duplicate = await this.store.findMachine(link.machineId);
+      const survivor = await this.store.findMachine(kept.machineId);
+      if (duplicate?.agentId && survivor && !survivor.agentId) {
+        await this.store.deleteLink(kept.machineId);
+        await this.store.updateMachine(kept.machineId, { status: "STOPPED", hiddenAt: now, lastStateChangeAt: now });
+        await this.store.upsertLink({ ...link, clusterId: keeper.clusterId, currentNodeId: keeper.id });
+        continue;
+      }
+      await this.store.deleteLink(link.machineId);
+      if (duplicate && duplicate.id !== kept.machineId) {
+        await this.store.updateMachine(duplicate.id, { status: "STOPPED", hiddenAt: now, lastStateChangeAt: now });
+      }
+    }
+    const staleMachine = await this.store.findMachine(stale.machineId);
+    if (staleMachine && staleMachine.id !== keeper.machineId && staleMachine.type === "PROXMOX_NODE") {
+      await this.store.updateMachine(staleMachine.id, { status: "STOPPED", hiddenAt: now, lastStateChangeAt: now });
+    }
+    await this.store.deleteNode(stale.id);
   }
 
   private async upsertGuest(

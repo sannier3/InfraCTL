@@ -222,22 +222,36 @@ export class MemoryStore implements Store {
   }
 
   async upsertNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord> {
-    const existing = [...this.nodes.values()].find(
-      (item) => item.clusterId === node.clusterId && item.name === node.name,
-    );
+    const owned = [...this.nodes.values()].find((item) => item.machineId === node.machineId);
+    const existing =
+      owned ??
+      [...this.nodes.values()].find((item) => item.clusterId === node.clusterId && item.name === node.name);
     if (existing) {
-      const next = {
+      return this.saveNode({
         ...existing,
+        clusterId: node.clusterId,
+        name: node.name,
         machineId: node.machineId,
         agentId: node.agentId,
         version: node.version,
-        updatedAt: new Date(),
-      };
-      this.nodes.set(existing.id, next);
-      return clone(next);
+      });
     }
     this.nodes.set(node.id, clone(node));
     return clone(node);
+  }
+
+  async saveNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord> {
+    const current = this.nodes.get(node.id);
+    if (!current) {
+      throw new Error("nœud introuvable");
+    }
+    const next = { ...current, ...node, id: current.id, createdAt: current.createdAt, updatedAt: new Date() };
+    this.nodes.set(current.id, next);
+    return clone(next);
+  }
+
+  async deleteNode(id: string): Promise<void> {
+    this.nodes.delete(id);
   }
 
   async listNodes(): Promise<ProxmoxNodeRecord[]> {

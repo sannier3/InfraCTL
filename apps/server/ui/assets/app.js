@@ -652,13 +652,13 @@ function placeLabel(machine) {
   const name = nodeOf(machine);
   if (!name) return "—";
   const clusterName = machine.proxmox?.clusterName || clusterOfId(clusterKeyOf(machine))?.name || "";
-  if (clusterName && (severalClusters() || nodeNameShared(name) || vmidShared(machine))) return `${clusterName} / ${name}`;
+  if (clusterName && nodeNameShared(name)) return `${clusterName} / ${name}`;
   return name;
 }
 
 function nodeOptionLabel(node) {
   const cluster = clusterOfId(node.clusterId);
-  if (cluster && (nodeNameShared(node.name) || severalClusters())) return `${cluster.name} / ${node.name}`;
+  if (cluster && nodeNameShared(node.name)) return `${cluster.name} / ${node.name}`;
   return node.name;
 }
 

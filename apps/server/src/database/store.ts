@@ -58,6 +58,8 @@ export interface Store {
   findCluster(idOrSlug: string): Promise<ClusterRecord | null>;
   listClusters(): Promise<ClusterRecord[]>;
   upsertNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord>;
+  saveNode(node: ProxmoxNodeRecord): Promise<ProxmoxNodeRecord>;
+  deleteNode(id: string): Promise<void>;
   listNodes(): Promise<ProxmoxNodeRecord[]>;
   findNode(id: string): Promise<ProxmoxNodeRecord | null>;
   findNodeByMachine(machineId: string): Promise<ProxmoxNodeRecord | null>;
